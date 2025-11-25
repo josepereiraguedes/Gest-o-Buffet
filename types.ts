@@ -21,14 +21,14 @@ export interface JobSlot {
   description?: string;
 }
 
-// --- COZINHA E ESTOQUE (NOVOS TIPOS) ---
+// --- COZINHA E ESTOQUE ---
 
 export interface Ingredient {
   id: string;
   name: string;
   unit: 'kg' | 'L' | 'un' | 'pct' | 'g' | 'ml';
   costPerUnit: number;
-  category?: string; // Nova categoria para ingredientes
+  category?: string; 
 }
 
 export interface RecipeItem {
@@ -39,9 +39,9 @@ export interface RecipeItem {
 export interface Recipe {
   id: string;
   name: string;
-  category: string; // Changed to string to allow dynamic categories
+  category: string; 
   items: RecipeItem[];
-  preparationTime: string; // ex: "40 min"
+  preparationTime: string; 
   instructions?: string;
   imageUrl?: string;
   costType?: 'AUTOMATIC' | 'MANUAL'; 
@@ -52,17 +52,25 @@ export interface InventoryItem {
   id: string;
   name: string;
   totalQuantity: number;
-  minQuantity?: number; // Nova propriedade para alerta de estoque minimo
-  category: string; // Alterado para string para permitir categorias dinamicas
-  costReplace: number; // Custo de reposição (quebra)
+  minQuantity?: number; 
+  category: string; 
+  costReplace: number; 
 }
 
-// ----------------------------------------
+// --- LOGÍSTICA DE ACERVO (CHECK-IN/OUT) ---
+export interface EventLogisticsItem {
+  itemId: string;
+  itemName: string;
+  quantityOut: number; // Enviado para o evento
+  quantityIn?: number; // Retornado do evento (undefined = não processado)
+  lost?: number;       // Quebra/Perda (Out - In)
+  costReplace: number; // Custo unitário da quebra
+}
 
 export interface TimelineItem {
   time: string;
   activity: string;
-  responsible?: string; // Ex: "Cozinha", "Garçons", "Recepção"
+  responsible?: string; 
 }
 
 export interface Event {
@@ -80,21 +88,22 @@ export interface Event {
   description: string;
   guestCount: number;
   checklist: string[];
-  timeline?: TimelineItem[]; // Novo campo para o cronograma
+  timeline?: TimelineItem[]; 
   jobs: JobSlot[];
   expectedRevenue?: number; 
   additionalCosts?: number; 
   
-  // Novos campos para integração com Cozinha
-  menuIds?: string[]; // IDs das receitas (Recipes) selecionadas para este evento
-  kitchenNotes?: string; // Observações para o KDS (ex: "5 vegetarianos")
+  // Novos campos integrados
+  menuIds?: string[]; 
+  kitchenNotes?: string; 
+  logistics?: EventLogisticsItem[]; 
 }
 
 export interface User {
   id: string;
   name: string;
   role: UserRole;
-  avatar: string; // Iniciais (fallback)
+  avatar: string; 
   imageUrl?: string; 
   earnings?: number;
   rating?: number;

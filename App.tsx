@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect } from 'react';
-import { UserRole, Event, JobType, User, Transaction, Recipe, Ingredient, InventoryItem, Application } from './types';
+import { UserRole, Event, JobType, User, Transaction, Recipe, Ingredient, InventoryItem, Application, EventLogisticsItem } from './types';
 import { AdminDashboard } from './views/AdminDashboard';
 import { EventList } from './views/EventList';
 import { TeamList } from './views/TeamList';
@@ -100,7 +100,8 @@ const MOCK_EVENTS: Event[] = [
     menuIds: ['r1', 'r2', 'r3'], 
     kitchenNotes: '5 convidados alérgicos a camarão (Mesa 4).',
     expectedRevenue: 45000,
-    additionalCosts: 5000
+    additionalCosts: 5000,
+    logistics: []
   },
   {
     id: '2',
@@ -119,7 +120,8 @@ const MOCK_EVENTS: Event[] = [
     ],
     menuIds: ['r2'],
     expectedRevenue: 12000,
-    additionalCosts: 1000
+    additionalCosts: 1000,
+    logistics: []
   }
 ];
 
@@ -202,6 +204,59 @@ const App: React.FC = () => {
     }
   };
 
+  // --- Backup & Restore Logic ---
+  const handleExportData = () => {
+    const data = {
+      events,
+      users,
+      transactions,
+      recipes,
+      ingredients,
+      inventory,
+      applications,
+      systemLogo,
+      buffetName,
+      timestamp: new Date().toISOString()
+    };
+    
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `BuffetFlow_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleImportData = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      const file = e.target.files[0];
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        try {
+          const json = JSON.parse(event.target?.result as string);
+          if (confirm('Importar este backup substituirá todos os dados atuais. Deseja continuar?')) {
+             if(json.events) setEvents(json.events);
+             if(json.users) setUsers(json.users);
+             if(json.transactions) setTransactions(json.transactions);
+             if(json.recipes) setRecipes(json.recipes);
+             if(json.ingredients) setIngredients(json.ingredients);
+             if(json.inventory) setInventory(json.inventory);
+             if(json.applications) setApplications(json.applications);
+             if(json.systemLogo) setSystemLogo(json.systemLogo);
+             if(json.buffetName) setBuffetName(json.buffetName);
+             alert('Backup restaurado com sucesso!');
+          }
+        } catch (error) {
+          alert('Erro ao ler arquivo de backup. Verifique se é um JSON válido.');
+        }
+      };
+      reader.readAsText(file);
+    }
+  };
+
+
   const handleAddEvent = (newEvent: Event) => {
     setEvents([newEvent, ...events]);
     // Integração Financeira: Cria transação inicial automaticamente
@@ -246,6 +301,46 @@ const App: React.FC = () => {
     setTransactions(transactions.filter(t => t.eventId !== id));
     // Remove escalas associadas
     setApplications(applications.filter(a => a.eventId !== id));
+  };
+
+  const handleProcessReturns = (eventId: string, logisticsData: EventLogisticsItem[]) => {
+      // 1. Atualizar o evento com os dados de retorno
+      const eventIndex = events.findIndex(e => e.id === eventId);
+      if(eventIndex === -1) return;
+      
+      const updatedEvent = { ...events[eventIndex], logistics: logisticsData };
+      const newEvents = [...events];
+      newEvents[eventIndex] = updatedEvent;
+      setEvents(newEvents);
+
+      // 2. Atualizar o Inventário (Subtrair as perdas/quebras)
+      let totalLossValue = 0;
+      const newInventory = [...inventory];
+
+      logisticsData.forEach(logItem => {
+          if (logItem.lost && logItem.lost > 0) {
+              const invItem = newInventory.find(i => i.id === logItem.itemId);
+              if (invItem) {
+                  invItem.totalQuantity = Math.max(0, invItem.totalQuantity - logItem.lost);
+                  totalLossValue += logItem.lost * logItem.costReplace;
+              }
+          }
+      });
+      setInventory(newInventory);
+
+      // 3. Criar Transação de Despesa (Prejuízo com Quebras)
+      if (totalLossValue > 0) {
+          const newTransaction: Transaction = {
+              id: Math.random().toString(),
+              description: `Quebra/Perda de Material - ${updatedEvent.title}`,
+              category: 'DESPESA',
+              amount: totalLossValue,
+              date: new Date().toISOString().split('T')[0],
+              status: 'PENDENTE',
+              eventId: eventId
+          };
+          setTransactions([newTransaction, ...transactions]);
+      }
   };
 
   const handleAddUser = (user: User) => {
@@ -366,7 +461,7 @@ const App: React.FC = () => {
              )}
           </div>
         </div>
-        <nav className="p-4 space-y-2 flex-1">
+        <nav className="p-4 space-y-2 flex-1 overflow-y-auto custom-scrollbar">
           <button 
             onClick={() => setAdminView('dashboard')}
             className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all duration-200 group ${adminView === 'dashboard' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-900/50' : 'text-slate-400 hover:text-white hover:bg-slate-800'}`}
@@ -412,8 +507,23 @@ const App: React.FC = () => {
         </nav>
         
         <div className="p-4 border-t border-slate-800 space-y-4">
+           {/* Backup & Restore Controls */}
+           <div className="grid grid-cols-2 gap-2">
+             <button 
+               onClick={handleExportData}
+               className="bg-slate-800 hover:bg-slate-700 text-[10px] text-indigo-300 py-2 rounded transition-colors flex flex-col items-center justify-center gap-1 border border-slate-700"
+               title="Baixar Backup (JSON)"
+             >
+               <Icons.Save className="w-4 h-4" /> Exportar
+             </button>
+             <label className="bg-slate-800 hover:bg-slate-700 text-[10px] text-emerald-300 py-2 rounded transition-colors flex flex-col items-center justify-center gap-1 border border-slate-700 cursor-pointer" title="Restaurar Backup">
+                <Icons.UploadCloud className="w-4 h-4" /> Restaurar
+                <input type="file" className="hidden" accept=".json" onChange={handleImportData} />
+             </label>
+           </div>
+
            <div className="px-4 py-3 rounded-xl bg-slate-800/50 text-xs font-medium text-slate-400 text-center border border-slate-700/50">
-             v2.4.0 - Admin Only
+             v2.6.0 - Admin Only
            </div>
            <button 
              onClick={handleResetSystem}
@@ -457,6 +567,7 @@ const App: React.FC = () => {
                     onDeleteEvent={handleDeleteEvent} 
                     onUpdateApplications={handleUpdateApplications}
                     buffetName={buffetName}
+                    inventory={inventory}
                 />
             )}
             {adminView === 'team' && <TeamList users={users} events={events} onAddUser={handleAddUser} onDeleteUser={handleDeleteUser} onUpdateUser={handleUpdateUser} />}
@@ -478,6 +589,7 @@ const App: React.FC = () => {
                 onAddItem={handleAddInventoryItem}
                 onUpdateItem={handleUpdateInventory}
                 onDeleteItem={handleDeleteInventoryItem}
+                onProcessReturns={handleProcessReturns}
               />
             )}
             {adminView === 'finance' && <FinanceDashboard transactions={transactions} events={events} recipes={recipes} ingredients={ingredients} />}

@@ -1,6 +1,6 @@
 
 import React, { useState } from 'react';
-import { Event, JobType, JobSlot, Recipe, Ingredient, User, Application, TimelineItem } from '../types';
+import { Event, JobType, JobSlot, Recipe, Ingredient, User, Application, TimelineItem, InventoryItem, EventLogisticsItem } from '../types';
 import { Icons } from '../components/Icons';
 import { Button } from '../components/Button';
 import { generateEventChecklist, generateEventTimeline } from '../services/geminiService';
@@ -16,9 +16,10 @@ interface EventListProps {
   onDeleteEvent: (id: string) => void;
   onUpdateApplications: (apps: Application[]) => void;
   buffetName: string;
+  inventory?: InventoryItem[]; // Injetado para logística
 }
 
-export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredients, users, applications, onAddEvent, onEditEvent, onDeleteEvent, onUpdateApplications, buffetName }) => {
+export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredients, users, applications, onAddEvent, onEditEvent, onDeleteEvent, onUpdateApplications, buffetName, inventory = [] }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
   const [selectedEventForStaff, setSelectedEventForStaff] = useState<Event | null>(null);
@@ -40,14 +41,15 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
     guestCount: 100,
     description: '',
     checklist: [],
-    timeline: [], // Inicializa cronograma
+    timeline: [], 
     imageUrl: '',
     layoutImageUrl: '',
     menuFileUrl: '', 
     menuDescription: '',
-    menuIds: [], // Inicializa array de receitas
+    menuIds: [], 
     expectedRevenue: 0,
-    additionalCosts: 0
+    additionalCosts: 0,
+    logistics: []
   });
 
   // Estado local para saber o tipo de arquivo do menu (para renderizar preview correto)
@@ -61,18 +63,47 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
   });
   const [addedJobs, setAddedJobs] = useState<JobSlot[]>([]);
 
+  // Logistics State
+  const [selectedInventoryId, setSelectedInventoryId] = useState('');
+  const [logisticsQty, setLogisticsQty] = useState(0);
+
   // Timeline Helper States
   const [isGeneratingTimeline, setIsGeneratingTimeline] = useState(false);
   const [tempTimelineItem, setTempTimelineItem] = useState<TimelineItem>({ time: '', activity: '', responsible: 'Geral' });
 
+  // --- HELPER PARA DISPONIBILIDADE DO INVENTÁRIO ---
+  const getInventoryAvailability = (itemId: string) => {
+      const item = inventory.find(i => i.id === itemId);
+      if (!item) return { total: 0, available: 0 };
+
+      // Calcular quantos estão em uso em OUTROS eventos ativos
+      const inUse = events.reduce((acc, evt) => {
+          if (evt.status === 'CANCELADO') return acc;
+          if (editingId && evt.id === editingId) return acc;
+
+          const logItem = evt.logistics?.find(l => l.itemId === itemId);
+          if (!logItem) return acc;
+          
+          const stillOut = logItem.quantityIn !== undefined ? 0 : logItem.quantityOut;
+          
+          return acc + stillOut;
+      }, 0);
+
+      return { 
+          total: item.totalQuantity, 
+          available: Math.max(0, item.totalQuantity - inUse) 
+      };
+  };
+
+  const selectedItemAvailability = selectedInventoryId ? getInventoryAvailability(selectedInventoryId) : { total: 0, available: 0 };
+
+
   // --- LOGIC: MENU BUILDER & COSTING ---
 
   const calculateRecipeCost = (recipe: Recipe) => {
-    // Check for manual cost override
     if (recipe.costType === 'MANUAL') {
         return recipe.manualCost || 0;
     }
-    // Fallback for legacy data without costType
     if ((!recipe.items || recipe.items.length === 0) && recipe.manualCost) {
         return recipe.manualCost;
     }
@@ -91,7 +122,6 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
     }
   };
 
-  // Cálculos financeiros do Menu
   const selectedRecipes = recipes.filter(r => newEvent.menuIds?.includes(r.id));
   const foodCostPerHead = selectedRecipes.reduce((acc, r) => acc + calculateRecipeCost(r), 0);
   const totalFoodCost = foodCostPerHead * (newEvent.guestCount || 0);
@@ -107,12 +137,15 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
   };
 
   const handleGenerateTimeline = async () => {
-    if (!newEvent.title || !newEvent.time) return;
+    if (!newEvent.title || !newEvent.time || !newEvent.duration) {
+      alert("Por favor, preencha Título, Início e Duração para gerar o cronograma.");
+      return;
+    }
     setIsGeneratingTimeline(true);
     const timeline = await generateEventTimeline(
         newEvent.title, 
         newEvent.time, 
-        newEvent.duration || '4 horas'
+        newEvent.duration
     );
     setNewEvent(prev => ({ ...prev, timeline }));
     setIsGeneratingTimeline(false);
@@ -121,7 +154,6 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
   const handleAddTimelineItem = () => {
       if (!tempTimelineItem.time || !tempTimelineItem.activity) return;
       const current = newEvent.timeline || [];
-      // Sort by time
       const updated = [...current, tempTimelineItem].sort((a, b) => a.time.localeCompare(b.time));
       setNewEvent({...newEvent, timeline: updated});
       setTempTimelineItem({ time: '', activity: '', responsible: 'Geral' });
@@ -132,6 +164,49 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
       const updated = [...current];
       updated.splice(idx, 1);
       setNewEvent({...newEvent, timeline: updated});
+  };
+
+  const handleAddLogisticsItem = () => {
+      if (!selectedInventoryId || logisticsQty <= 0) return;
+      
+      const avail = getInventoryAvailability(selectedInventoryId);
+      
+      if (logisticsQty > avail.available) { 
+          alert(`Quantidade indisponível! Você só tem ${avail.available} unidades livres no momento.`);
+          return;
+      }
+
+      const invItem = inventory.find(i => i.id === selectedInventoryId);
+      if (!invItem) return;
+
+      const newItem: EventLogisticsItem = {
+          itemId: invItem.id,
+          itemName: invItem.name,
+          quantityOut: logisticsQty,
+          quantityIn: undefined, 
+          lost: 0,
+          costReplace: invItem.costReplace
+      };
+
+      const current = newEvent.logistics || [];
+      const exists = current.findIndex(i => i.itemId === newItem.itemId);
+      
+      let updated;
+      if (exists > -1) {
+          updated = [...current];
+          updated[exists] = newItem;
+      } else {
+          updated = [...current, newItem];
+      }
+
+      setNewEvent({ ...newEvent, logistics: updated });
+      setLogisticsQty(0);
+      setSelectedInventoryId('');
+  };
+
+  const handleRemoveLogisticsItem = (itemId: string) => {
+      const updated = (newEvent.logistics || []).filter(i => i.itemId !== itemId);
+      setNewEvent({ ...newEvent, logistics: updated });
   };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -168,7 +243,7 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
       id: Math.random().toString(36).substr(2, 9),
       role: tempJob.role,
       slotsTotal: tempJob.count,
-      slotsTaken: 0, // Será calculado dinamicamente baseado em 'applications'
+      slotsTaken: 0, 
       payRate: tempJob.rate,
       description: `Função de ${tempJob.role}`
     };
@@ -184,7 +259,7 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
     setNewEvent({ 
       title: '', date: '', time: '18:00', duration: '4 horas', location: '', guestCount: 100, 
       description: '', checklist: [], timeline: [], imageUrl: '', layoutImageUrl: '', menuFileUrl: '', menuDescription: '', menuIds: [],
-      expectedRevenue: 0, additionalCosts: 0
+      expectedRevenue: 0, additionalCosts: 0, logistics: []
     });
     setMenuFileType(null);
     setAddedJobs([]);
@@ -194,7 +269,7 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
 
   const openModalForEdit = (event: Event) => {
     setEditingId(event.id);
-    setNewEvent({ ...event, menuIds: event.menuIds || [], timeline: event.timeline || [] });
+    setNewEvent({ ...event, menuIds: event.menuIds || [], timeline: event.timeline || [], logistics: event.logistics || [] });
     if (event.menuFileUrl) {
        setMenuFileType('image'); 
        setMenuMode('FILE');
@@ -228,7 +303,8 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
       menuIds: newEvent.menuIds,
       expectedRevenue: newEvent.expectedRevenue || 0,
       additionalCosts: newEvent.additionalCosts || 0,
-      jobs: addedJobs
+      jobs: addedJobs,
+      logistics: newEvent.logistics || []
     };
 
     if (editingId) {
@@ -269,9 +345,8 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
 
   // Helper para calcular finanças do evento no card
   const calculateEventFinancials = (event: Event) => {
-    const staffCost = event.jobs.reduce((acc, job) => acc + (job.payRate * job.slotsTotal), 0);
+    const staffCost = event.jobs.reduce((acc, job) => acc + (job.slotsTotal * job.payRate), 0);
     
-    // Custo de Comida (Se houver receitas vinculadas)
     let foodCost = 0;
     if(event.menuIds && event.menuIds.length > 0) {
        const eventRecipes = recipes.filter(r => event.menuIds?.includes(r.id));
@@ -298,7 +373,6 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
       if(!user.phone) return alert('Usuário sem telefone cadastrado.');
       
       const cleanPhone = user.phone.replace(/\D/g, '');
-      // Mensagem amigável e profissional usando o nome do Buffet
       const msg = `Olá *${user.name.split(' ')[0]}*! 👋\n\nSou do *${buffetName}* e tenho uma oportunidade para você:\n\n📅 *Evento:* ${event.title}\n🗓 *Data:* ${new Date(event.date).toLocaleDateString('pt-BR')}\n⏰ *Hora:* ${event.time}\n📍 *Local:* ${event.location}\n💰 *Cachê:* R$ ${job.payRate}\n\nFunção: *${job.role}*\n\nVocê tem disponibilidade para confirmar presença? Aguardo seu retorno!`;
       
       const url = `https://wa.me/55${cleanPhone}?text=${encodeURIComponent(msg)}`;
@@ -306,7 +380,6 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
   };
 
   const confirmUserPresence = (user: User, job: JobSlot, event: Event) => {
-      // Cria a application com status APROVADO
       const newApp: Application = {
           id: Math.random().toString(36).substr(2, 9),
           eventId: event.id,
@@ -321,13 +394,11 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
       const updatedApps = [...applications, newApp];
       onUpdateApplications(updatedApps);
       
-      // Atualizar contagem no evento localmente para refletir (embora a persistência real esteja em applications)
       const updatedEvent = {
           ...event,
           jobs: event.jobs.map(j => j.id === job.id ? { ...j, slotsTaken: j.slotsTaken + 1 } : j)
       };
       onEditEvent(updatedEvent);
-      // Atualizar o modal state localmente para re-renderizar
       setSelectedEventForStaff(updatedEvent);
   };
   
@@ -335,7 +406,6 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
       const updatedApps = applications.filter(a => a.id !== appId);
       onUpdateApplications(updatedApps);
 
-       // Atualizar contagem no evento
        const updatedEvent = {
         ...event,
         jobs: event.jobs.map(j => j.id === jobId ? { ...j, slotsTaken: Math.max(0, j.slotsTaken - 1) } : j)
@@ -347,7 +417,6 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
   const inputStyle = "w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all placeholder:text-slate-400";
   const labelStyle = "block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5";
 
-  // Categories for Menu Builder (Updated to match request)
   const categories = ['Bebidas', 'Entradas', 'Petiscos', 'Jantar', 'Saladas', 'Bolo'];
 
   return (
@@ -424,7 +493,7 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
                     <Icons.ChevronDown className="w-4 h-4 -rotate-90" />
                 </button>
 
-                {/* ADMIN FINANCIAL OVERVIEW (Redesigned) */}
+                {/* ADMIN FINANCIAL OVERVIEW */}
                 <div className="mb-5 bg-slate-900 rounded-xl p-4 text-white relative overflow-hidden shadow-inner ring-1 ring-slate-700">
                    <div className="absolute top-0 right-0 p-10 bg-white/5 rounded-full blur-2xl -translate-y-1/2 translate-x-1/2 pointer-events-none"></div>
 
@@ -500,9 +569,7 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
                 <div className="flex-1 overflow-y-auto p-6 bg-slate-50">
                     <div className="space-y-6">
                         {selectedEventForStaff.jobs.map(job => {
-                             // Usuários compatíveis com essa função
                              const compatibleUsers = users.filter(u => u.jobPreference === job.role || u.status === 'ATIVO');
-                             // Usuários já confirmados nesta vaga neste evento
                              const confirmedApps = applications.filter(a => a.eventId === selectedEventForStaff.id && a.jobId === job.id && a.status === 'APROVADO');
                              const slotsRemaining = job.slotsTotal - confirmedApps.length;
 
@@ -526,7 +593,6 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
                                          </div>
                                      </div>
 
-                                     {/* Lista de Confirmados */}
                                      {confirmedApps.length > 0 && (
                                         <div className="p-4 border-b border-slate-100 bg-emerald-50/30">
                                             <p className="text-[10px] font-bold text-emerald-700 uppercase mb-2">Confirmados na Equipe</p>
@@ -547,12 +613,11 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
                                         </div>
                                      )}
 
-                                     {/* Lista de Sugestões para Convidar */}
                                      <div className="p-4">
                                          <p className="text-[10px] font-bold text-slate-400 uppercase mb-3">Enviar Convites (WhatsApp)</p>
                                          <div className="space-y-2 max-h-48 overflow-y-auto pr-2 custom-scrollbar">
                                             {compatibleUsers
-                                                .filter(u => !confirmedApps.some(ca => ca.userId === u.id)) // Remove quem já tá confirmado
+                                                .filter(u => !confirmedApps.some(ca => ca.userId === u.id))
                                                 .map(user => (
                                                 <div key={user.id} className="flex items-center justify-between p-2 hover:bg-slate-50 rounded-lg transition-colors border border-transparent hover:border-slate-100 group">
                                                     <div className="flex items-center gap-3">
@@ -579,7 +644,7 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
                                                             onClick={() => confirmUserPresence(user, job, selectedEventForStaff)}
                                                             disabled={slotsRemaining <= 0}
                                                             className="flex items-center gap-1 px-3 py-1.5 bg-slate-800 text-white rounded text-xs font-bold hover:bg-slate-700 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                                                            title="Confirmar Presença Manualmente (após aceite)"
+                                                            title="Confirmar Presença Manualmente"
                                                         >
                                                             <Icons.Check className="w-3 h-3" /> Confirmar
                                                         </button>
@@ -643,18 +708,25 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
                       </div>
                     </div>
                     
-                    <div className="grid grid-cols-3 gap-4">
+                    <div className="grid grid-cols-2 gap-4">
                       <div>
                         <label className={labelStyle}>Data</label>
                         <input type="date" required className={inputStyle} value={newEvent.date} onChange={e => setNewEvent({...newEvent, date: e.target.value})} />
                       </div>
                       <div>
-                        <label className={labelStyle}>Início</label>
+                        <label className={labelStyle}>Nº Convidados (Estimado)</label>
+                        <input type="number" required className={inputStyle} value={newEvent.guestCount} onChange={e => setNewEvent({...newEvent, guestCount: Number(e.target.value)})} />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className={labelStyle}>Horário Início</label>
                         <input type="time" required className={inputStyle} value={newEvent.time} onChange={e => setNewEvent({...newEvent, time: e.target.value})} />
                       </div>
                       <div>
-                        <label className={labelStyle}>Nº Convidados</label>
-                        <input type="number" required className={inputStyle} value={newEvent.guestCount} onChange={e => setNewEvent({...newEvent, guestCount: Number(e.target.value)})} />
+                        <label className={labelStyle}>Tempo de Festa (Duração)</label>
+                        <input required className={inputStyle} placeholder="ex: 6 horas" value={newEvent.duration} onChange={e => setNewEvent({...newEvent, duration: e.target.value})} />
                       </div>
                     </div>
 
@@ -762,7 +834,7 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
                     )}
                   </div>
 
-                  {/* 5. Cronograma (Timeline) - NOVO */}
+                  {/* 5. Cronograma (Timeline) */}
                   <div className="space-y-4">
                      <div className="flex justify-between items-center border-b border-slate-100 pb-2">
                         <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -820,7 +892,7 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
                               <div className="flex-1 flex gap-2">
                                   <input 
                                       className="flex-1 text-xs bg-white border border-slate-200 rounded px-2 py-1 outline-none focus:ring-1 focus:ring-indigo-500" 
-                                      placeholder="Atividade (ex: Brinde)"
+                                      placeholder="Atividade"
                                       value={tempTimelineItem.activity}
                                       onChange={e => setTempTimelineItem({...tempTimelineItem, activity: e.target.value})}
                                   />
@@ -841,6 +913,67 @@ export const EventList: React.FC<EventListProps> = ({ events, recipes, ingredien
                            </div>
                         </div>
                      </div>
+                  </div>
+
+                  {/* 6. Logística & Acervo */}
+                  <div className="space-y-4">
+                     <h4 className="text-sm font-bold text-slate-900 border-b border-slate-100 pb-2 flex items-center gap-2">
+                       <span className="w-5 h-5 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs">6</span>
+                       Logística & Acervo
+                    </h4>
+                    
+                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-100 space-y-3">
+                         <div className="flex gap-2">
+                             <div className="flex-1">
+                                <label className="text-[10px] text-slate-400 mb-1 block uppercase">Item do Acervo</label>
+                                <select 
+                                    className={inputStyle} 
+                                    value={selectedInventoryId} 
+                                    onChange={e => setSelectedInventoryId(e.target.value)}
+                                >
+                                    <option value="" disabled>Selecione um item...</option>
+                                    {inventory.map(i => <option key={i.id} value={i.id}>{i.name} ({i.category})</option>)}
+                                </select>
+                             </div>
+                             <div className="w-24">
+                                <label className="text-[10px] text-slate-400 mb-1 block uppercase">Qtd (Enviar)</label>
+                                <input 
+                                    type="number" 
+                                    className={inputStyle} 
+                                    value={logisticsQty} 
+                                    onChange={e => setLogisticsQty(Number(e.target.value))}
+                                />
+                             </div>
+                             <div className="flex items-end">
+                                <Button type="button" onClick={handleAddLogisticsItem} className="h-[42px] mb-[1px]">Adicionar</Button>
+                             </div>
+                         </div>
+                         {/* Helper de Disponibilidade */}
+                         {selectedInventoryId && (
+                            <div className="flex justify-between items-center text-xs px-1">
+                               <span className="text-slate-500">Total Físico: <b>{selectedItemAvailability.total}</b></span>
+                               <span className={`font-bold ${selectedItemAvailability.available < logisticsQty ? 'text-red-500' : 'text-emerald-600'}`}>
+                                  Disponível Agora: {selectedItemAvailability.available} un.
+                               </span>
+                            </div>
+                         )}
+                    </div>
+
+                    <div className="space-y-2">
+                        {newEvent.logistics && newEvent.logistics.length > 0 ? newEvent.logistics.map((item, idx) => (
+                            <div key={idx} className="flex justify-between items-center bg-white p-3 rounded-lg border border-slate-200 text-xs shadow-sm">
+                                <div>
+                                    <p className="font-bold text-slate-800">{item.itemName}</p>
+                                    <p className="text-[10px] text-slate-400">Enviando: {item.quantityOut} un.</p>
+                                </div>
+                                <button type="button" onClick={() => handleRemoveLogisticsItem(item.itemId)} className="text-slate-300 hover:text-red-500 p-1"><Icons.Delete className="w-4 h-4"/></button>
+                            </div>
+                        )) : (
+                            <p className="text-center py-4 text-xs text-slate-400 italic bg-slate-50 rounded border border-dashed border-slate-200">
+                                Nenhum item de acervo vinculado a este evento.
+                            </p>
+                        )}
+                    </div>
                   </div>
 
                 </form>

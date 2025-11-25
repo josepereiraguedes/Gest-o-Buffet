@@ -1,9 +1,8 @@
 
 import React, { useState, useMemo } from 'react';
-import { InventoryItem, Event } from '../types';
+import { InventoryItem, Event, EventLogisticsItem } from '../types';
 import { Icons } from '../components/Icons';
 import { Button } from '../components/Button';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 
 interface InventoryDashboardProps {
   inventory: InventoryItem[];
@@ -11,6 +10,7 @@ interface InventoryDashboardProps {
   onAddItem: (item: InventoryItem) => void;
   onUpdateItem: (item: InventoryItem) => void;
   onDeleteItem: (id: string) => void;
+  onProcessReturns: (eventId: string, logistics: EventLogisticsItem[]) => void;
 }
 
 export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ 
@@ -18,11 +18,13 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
   events, 
   onAddItem, 
   onUpdateItem, 
-  onDeleteItem 
+  onDeleteItem,
+  onProcessReturns
 }) => {
   const [filterCategory, setFilterCategory] = useState<string>('TODOS');
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   // Dynamic Categories Logic
@@ -44,28 +46,46 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
     costReplace: 0
   });
 
-  // --- LÓGICA DE PROJEÇÃO DE USO ---
-  // Calcula a demanda máxima de cada item baseada nos eventos dos próximos 7 dias
-  const getProjectedUsage = (itemCategory: string) => {
+  // Return Processing State
+  const [selectedEventId, setSelectedEventId] = useState('');
+  const [returnItems, setReturnItems] = useState<EventLogisticsItem[]>([]);
+
+  // --- LÓGICA DE PROJEÇÃO E DISPONIBILIDADE ---
+  
+  // 1. Calcula itens atualmente "Na Rua" (Em eventos ativos/não retornados)
+  const getInUseQuantity = (itemId: string) => {
+      return events.reduce((total, event) => {
+          // Ignora eventos cancelados
+          if (event.status === 'CANCELADO') return total;
+
+          const logItem = event.logistics?.find(l => l.itemId === itemId);
+          if (!logItem) return total;
+
+          // CORREÇÃO: Se quantityIn estiver definido (diferente de undefined), o retorno já foi processado.
+          // Portanto, nada está mais "em uso". A diferença (perda) já foi abatida do total no handleProcessReturns do App.tsx.
+          if (logItem.quantityIn !== undefined) {
+              return total;
+          }
+
+          // Se não foi processado o retorno ainda, tudo que saiu está em uso.
+          return total + logItem.quantityOut;
+      }, 0);
+  };
+
+  // 2. Projeção de Necessidade Futura (Planejamento)
+  const getProjectedNeed = (itemCategory: string) => {
      const next7DaysEvents = events.filter(e => {
         const diffTime = new Date(e.date).getTime() - new Date().getTime();
         const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-        return diffDays >= 0 && diffDays <= 14; // Aumentei para 14 dias para melhor planejamento
+        return diffDays >= 0 && diffDays <= 14; 
      });
 
      let maxDemand = 0;
-     
-     // Multiplicadores de segurança por tipo de item (ex: 1 convidado usa 2 pratos em média num jantar volantes)
      const multipliers: Record<string, number> = {
-         'LOUÇA': 2.5,
-         'TALHER': 3,
-         'CRISTALERIA': 3.5, // Maior quebra e rotatividade
-         'MÓVEL': 1.1,       // Cadeira extra
-         'TÊXTIL': 1.1       // Guardanapo extra
+         'LOUÇA': 2.5, 'TALHER': 3, 'CRISTALERIA': 3.5, 'MÓVEL': 1.1, 'TÊXTIL': 1.1
      };
 
      next7DaysEvents.forEach(e => {
-         // Se a categoria não estiver nos multiplicadores padrão, assume 1:1
          const demand = e.guestCount * (multipliers[itemCategory] || 1.0);
          if (demand > maxDemand) maxDemand = demand;
      });
@@ -73,25 +93,31 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
      return Math.ceil(maxDemand);
   };
 
-  // Processamento dos Dados para Tabela e Gráficos
+  // Processamento dos Dados para Tabela
   const inventoryData = useMemo(() => {
     return inventory.map(item => {
-      const projectedNeed = getProjectedUsage(item.category);
+      const inUse = getInUseQuantity(item.id);
+      const available = item.totalQuantity - inUse;
+      
+      const projectedNeed = getProjectedNeed(item.category);
       const minQty = item.minQuantity || 0;
-      const surplus = item.totalQuantity - projectedNeed;
       
       let status: 'CRITICAL' | 'WARNING' | 'OK' = 'OK';
       
-      if (item.totalQuantity < projectedNeed) {
-          status = 'CRITICAL'; // Falta para eventos próximos
+      // Status baseado na Disponibilidade Real vs Demanda Imediata
+      if (available < 0) { 
+          status = 'CRITICAL'; // Erro de estoque (negativo)
+      } else if (available < projectedNeed) {
+          status = 'WARNING'; // Vai faltar para o próximo evento
       } else if (item.totalQuantity <= minQty) {
-          status = 'WARNING'; // Abaixo do mínimo estipulado
+          status = 'WARNING'; // Estoque total baixo
       }
       
       return {
         ...item,
+        inUse,
+        available,
         projectedNeed,
-        surplus,
         status,
         totalValue: item.totalQuantity * item.costReplace
       };
@@ -104,8 +130,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
 
   // Totais para o Header
   const totalAssetValue = inventory.reduce((acc, item) => acc + (item.totalQuantity * item.costReplace), 0);
-  const itemsCritical = inventoryData.filter(i => i.status === 'CRITICAL').length;
-  const itemsWarning = inventoryData.filter(i => i.status === 'WARNING').length;
+  const itemsInUseTotal = inventoryData.reduce((acc, item) => acc + item.inUse, 0);
 
   // --- HANDLERS ---
 
@@ -162,6 +187,39 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
      }
   };
 
+  // --- HANDLERS FOR RETURNS (Check-in) ---
+  const openReturnModal = () => {
+      setSelectedEventId('');
+      setReturnItems([]);
+      setIsReturnModalOpen(true);
+  };
+
+  const handleEventSelectForReturn = (evtId: string) => {
+      setSelectedEventId(evtId);
+      const event = events.find(e => e.id === evtId);
+      if (event && event.logistics) {
+          setReturnItems(event.logistics.map(l => ({
+              ...l,
+              quantityIn: l.quantityIn !== undefined ? l.quantityIn : l.quantityOut // Default to full return if undefined
+          })));
+      } else {
+          setReturnItems([]);
+      }
+  };
+
+  const handleReturnQuantityChange = (idx: number, qty: number) => {
+      const updated = [...returnItems];
+      updated[idx].quantityIn = qty;
+      updated[idx].lost = Math.max(0, updated[idx].quantityOut - qty);
+      setReturnItems(updated);
+  };
+
+  const submitReturns = () => {
+      if(!selectedEventId) return;
+      onProcessReturns(selectedEventId, returnItems);
+      setIsReturnModalOpen(false);
+  };
+
   const inputStyle = "w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none";
   const labelStyle = "block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1";
 
@@ -184,34 +242,29 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
         <div className="bg-white p-5 rounded-xl border border-slate-100 shadow-sm flex flex-col justify-between">
             <div className="flex justify-between items-start">
                <div>
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Itens Totais</p>
-                  <h3 className="text-2xl font-bold text-slate-800">{inventory.length}</h3>
+                  <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Em Uso (Eventos)</p>
+                  <h3 className="text-2xl font-bold text-indigo-600">{itemsInUseTotal}</h3>
                </div>
-               <div className="p-2 bg-slate-50 rounded-lg text-slate-500"><Icons.Inventory className="w-5 h-5"/></div>
+               <div className="p-2 bg-indigo-50 rounded-lg text-indigo-500"><Icons.Inventory className="w-5 h-5"/></div>
             </div>
-            <p className="text-[10px] text-slate-400">SKUs cadastrados</p>
+            <p className="text-[10px] text-slate-400">Itens alocados em eventos ativos</p>
         </div>
 
-        <div className={`p-5 rounded-xl border shadow-sm flex flex-col justify-between ${itemsCritical > 0 ? 'bg-red-50 border-red-100' : 'bg-white border-slate-100'}`}>
-            <div className="flex justify-between items-start">
-               <div>
-                  <p className={`text-xs font-bold uppercase tracking-wider ${itemsCritical > 0 ? 'text-red-600' : 'text-slate-400'}`}>Estoque Crítico</p>
-                  <h3 className={`text-2xl font-bold ${itemsCritical > 0 ? 'text-red-700' : 'text-slate-800'}`}>{itemsCritical}</h3>
-               </div>
-               <div className={`p-2 rounded-lg ${itemsCritical > 0 ? 'bg-red-200 text-red-700' : 'bg-slate-50 text-slate-500'}`}><Icons.Alert className="w-5 h-5"/></div>
-            </div>
-            <p className={`text-[10px] ${itemsCritical > 0 ? 'text-red-600 font-bold' : 'text-slate-400'}`}>Insuficiente para próx. eventos</p>
-        </div>
-        
         <div className="bg-white p-5 rounded-xl border border-slate-100 shadow-sm flex flex-col justify-between">
             <div className="flex justify-between items-start">
                <div>
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Alerta de Reposição</p>
-                  <h3 className="text-2xl font-bold text-amber-500">{itemsWarning}</h3>
+                  <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Total em Estoque</p>
+                  <h3 className="text-2xl font-bold text-slate-800">{inventory.length} SKUs</h3>
                </div>
-               <div className="p-2 bg-amber-50 rounded-lg text-amber-500"><Icons.TrendingDown className="w-5 h-5"/></div>
+               <div className="p-2 bg-slate-50 rounded-lg text-slate-500"><Icons.Box className="w-5 h-5"/></div>
             </div>
-             <p className="text-[10px] text-slate-400">Abaixo do mínimo estipulado</p>
+             <p className="text-[10px] text-slate-400">Itens distintos cadastrados</p>
+        </div>
+        
+        {/* Placeholder for future Stat */}
+        <div className="bg-white p-5 rounded-xl border border-slate-100 shadow-sm flex flex-col justify-center items-center text-center opacity-50 border-dashed">
+            <span className="text-xs font-bold">Relatórios Avançados</span>
+            <span className="text-[10px]">Em breve</span>
         </div>
       </div>
 
@@ -236,9 +289,14 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
                {categories.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
          </div>
-         <Button onClick={() => handleOpenModal()} className="w-full md:w-auto">
-            <Icons.Add className="w-4 h-4 mr-2"/> Adicionar Item
-         </Button>
+         <div className="flex gap-2 w-full md:w-auto">
+             <Button variant="secondary" onClick={openReturnModal} className="flex-1 md:flex-none">
+                 <Icons.Check className="w-4 h-4 mr-2"/> Processar Retorno
+             </Button>
+             <Button onClick={() => handleOpenModal()} className="flex-1 md:flex-none">
+                <Icons.Add className="w-4 h-4 mr-2"/> Adicionar Item
+             </Button>
+         </div>
       </div>
 
       {/* DATA TABLE */}
@@ -247,10 +305,10 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
             <thead className="bg-slate-50 border-b border-slate-100">
                <tr>
                   <th className="px-6 py-4 font-bold text-slate-500 text-xs uppercase">Item / Categoria</th>
-                  <th className="px-6 py-4 font-bold text-slate-500 text-xs uppercase text-center">Estoque Atual</th>
-                  <th className="px-6 py-4 font-bold text-slate-500 text-xs uppercase text-center">Mínimo / Demanda</th>
+                  <th className="px-6 py-4 font-bold text-slate-500 text-xs uppercase text-center">Total</th>
+                  <th className="px-6 py-4 font-bold text-indigo-500 text-xs uppercase text-center bg-indigo-50/30">Em Uso</th>
+                  <th className="px-6 py-4 font-bold text-emerald-500 text-xs uppercase text-center bg-emerald-50/30">Disponível</th>
                   <th className="px-6 py-4 font-bold text-slate-500 text-xs uppercase text-center">Status</th>
-                  <th className="px-6 py-4 font-bold text-slate-500 text-xs uppercase text-right">Valor Rep.</th>
                   <th className="px-6 py-4 font-bold text-slate-500 text-xs uppercase text-right">Ações</th>
                </tr>
             </thead>
@@ -263,23 +321,34 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
                            {item.category}
                         </span>
                      </td>
+                     
+                     {/* Total Físico */}
                      <td className="px-6 py-4 text-center">
                         <div className="flex items-center justify-center gap-2">
-                           <button onClick={() => handleQuickAdjust(item.id, -1)} className="w-6 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-500 font-bold flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">-</button>
-                           <span className="font-bold text-lg text-slate-800 w-12">{item.totalQuantity}</span>
-                           <button onClick={() => handleQuickAdjust(item.id, 1)} className="w-6 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-500 font-bold flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">+</button>
+                           <button onClick={() => handleQuickAdjust(item.id, -1)} className="w-5 h-5 rounded bg-slate-100 hover:bg-slate-200 text-slate-500 font-bold flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">-</button>
+                           <span className="font-bold text-slate-800">{item.totalQuantity}</span>
+                           <button onClick={() => handleQuickAdjust(item.id, 1)} className="w-5 h-5 rounded bg-slate-100 hover:bg-slate-200 text-slate-500 font-bold flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">+</button>
                         </div>
                      </td>
-                     <td className="px-6 py-4 text-center">
-                         <div className="flex flex-col items-center">
-                             <span className="text-xs text-slate-600 font-medium">Min: {item.minQuantity || 0}</span>
-                             <span className="text-[10px] text-slate-400">Proj: {item.projectedNeed}</span>
-                         </div>
+
+                     {/* Em Uso (Eventos) */}
+                     <td className="px-6 py-4 text-center bg-indigo-50/10">
+                        <span className={`font-bold ${item.inUse > 0 ? 'text-indigo-600' : 'text-slate-300'}`}>
+                           {item.inUse}
+                        </span>
                      </td>
+
+                     {/* Disponível Real */}
+                     <td className="px-6 py-4 text-center bg-emerald-50/10">
+                        <span className={`font-bold text-lg ${item.available <= 0 ? 'text-red-500' : 'text-emerald-600'}`}>
+                           {item.available}
+                        </span>
+                     </td>
+
                      <td className="px-6 py-4 text-center">
                         {item.status === 'CRITICAL' && (
                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-800 border border-red-200">
-                              <Icons.Alert className="w-3 h-3 mr-1"/> FALTANTE
+                              <Icons.Alert className="w-3 h-3 mr-1"/> INDISPONÍVEL
                            </span>
                         )}
                         {item.status === 'WARNING' && (
@@ -288,15 +357,15 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
                            </span>
                         )}
                         {item.status === 'OK' && (
-                           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-600 border border-emerald-100 opacity-60">
                               OK
                            </span>
                         )}
+                        {item.projectedNeed > item.available && item.status !== 'CRITICAL' && (
+                            <p className="text-[9px] text-amber-600 font-bold mt-1">Falta p/ Projeção</p>
+                        )}
                      </td>
-                     <td className="px-6 py-4 text-right">
-                        <p className="text-slate-900 font-medium">R$ {item.costReplace.toFixed(2)}</p>
-                        <p className="text-[10px] text-slate-400">unidade</p>
-                     </td>
+
                      <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-2 opacity-60 group-hover:opacity-100 transition-opacity">
                            <button onClick={() => handleOpenModal(item)} className="p-2 hover:bg-indigo-50 text-slate-400 hover:text-indigo-600 rounded transition-colors">
@@ -346,7 +415,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className={labelStyle}>Quantidade Atual</label>
+                    <label className={labelStyle}>Quantidade Total (Física)</label>
                     <input type="number" required className={inputStyle} value={formData.totalQuantity} onChange={e => setFormData({...formData, totalQuantity: Number(e.target.value)})}/>
                   </div>
                   <div>
@@ -365,6 +434,90 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
              </div>
           </div>
         </div>
+      )}
+
+      {/* RETURN PROCESSING MODAL */}
+      {isReturnModalOpen && (
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+              <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl animate-in zoom-in-95">
+                  <div className="p-5 border-b border-slate-100 flex justify-between items-center bg-slate-50">
+                      <div>
+                        <h3 className="text-lg font-bold text-slate-900">Processar Retorno de Evento</h3>
+                        <p className="text-xs text-slate-500">Confira o acervo que retornou e registre perdas.</p>
+                      </div>
+                      <button onClick={() => setIsReturnModalOpen(false)}><Icons.Close className="w-5 h-5 text-slate-400"/></button>
+                  </div>
+                  
+                  <div className="p-6">
+                      <label className={labelStyle}>Selecione o Evento</label>
+                      <select 
+                        className={`${inputStyle} mb-6`} 
+                        value={selectedEventId} 
+                        onChange={e => handleEventSelectForReturn(e.target.value)}
+                      >
+                          <option value="" disabled>Escolha um evento...</option>
+                          {events.filter(e => e.logistics && e.logistics.length > 0).map(e => (
+                              <option key={e.id} value={e.id}>{e.title} ({new Date(e.date).toLocaleDateString()})</option>
+                          ))}
+                          {events.filter(e => e.logistics && e.logistics.length > 0).length === 0 && (
+                              <option disabled>Nenhum evento com logística ativa.</option>
+                          )}
+                      </select>
+
+                      {selectedEventId && returnItems.length > 0 ? (
+                          <div className="border border-slate-200 rounded-xl overflow-hidden">
+                              <table className="w-full text-sm">
+                                  <thead className="bg-slate-50 text-xs font-bold text-slate-500 uppercase">
+                                      <tr>
+                                          <th className="px-4 py-3 text-left">Item</th>
+                                          <th className="px-4 py-3 text-center">Enviado</th>
+                                          <th className="px-4 py-3 text-center">Retornado</th>
+                                          <th className="px-4 py-3 text-center text-red-500">Quebra</th>
+                                      </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                      {returnItems.map((item, idx) => (
+                                          <tr key={item.itemId}>
+                                              <td className="px-4 py-3 font-medium text-slate-800">{item.itemName}</td>
+                                              <td className="px-4 py-3 text-center bg-slate-50">{item.quantityOut}</td>
+                                              <td className="px-4 py-3 text-center">
+                                                  <input 
+                                                    type="number" 
+                                                    className="w-16 text-center border border-slate-300 rounded p-1 font-bold focus:ring-2 focus:ring-indigo-500 outline-none"
+                                                    value={item.quantityIn}
+                                                    onChange={e => handleReturnQuantityChange(idx, Number(e.target.value))}
+                                                    max={item.quantityOut}
+                                                    min={0}
+                                                  />
+                                              </td>
+                                              <td className="px-4 py-3 text-center font-bold text-red-600">
+                                                  {item.lost || 0}
+                                                  {(item.lost || 0) > 0 && <span className="text-[9px] block text-slate-400">R$ {(item.lost! * item.costReplace).toFixed(2)}</span>}
+                                              </td>
+                                          </tr>
+                                      ))}
+                                  </tbody>
+                                  <tfoot className="bg-slate-50 border-t border-slate-200">
+                                      <tr>
+                                          <td colSpan={3} className="px-4 py-3 text-right font-bold text-slate-600">Total Prejuízo Estimado:</td>
+                                          <td className="px-4 py-3 text-center font-bold text-red-600">
+                                              R$ {returnItems.reduce((acc, i) => acc + ((i.lost || 0) * i.costReplace), 0).toFixed(2)}
+                                          </td>
+                                      </tr>
+                                  </tfoot>
+                              </table>
+                          </div>
+                      ) : selectedEventId ? (
+                          <p className="text-center py-8 text-slate-400 italic">Nenhum item pendente de retorno.</p>
+                      ) : null}
+                  </div>
+
+                  <div className="p-4 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
+                      <Button variant="ghost" onClick={() => setIsReturnModalOpen(false)}>Cancelar</Button>
+                      <Button onClick={submitReturns} disabled={!selectedEventId}>Confirmar Retorno & Baixar Estoque</Button>
+                  </div>
+              </div>
+          </div>
       )}
     </div>
   );

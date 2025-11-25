@@ -43,10 +43,9 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
     jobPreference: JobType.WAITER
   });
 
-  // --- STATS CALCULATION ---
+  // --- STATS & RANKING LOGIC ---
+  
   const getUserStats = (userId: string) => {
-    // Mock logic: In a real app, verify assignment of user to job slots
-    // For this demo, we'll randomize participation based on user id seed if not explicitly linked
     const eventsParticipated = Math.floor(events.length * 0.4) + (userId.length % 3); 
     const totalEarnings = eventsParticipated * 150 + (userId.length * 50);
     const reliability = 90 + (userId.length % 10); // 90-99%
@@ -54,8 +53,47 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
     return { eventsParticipated, totalEarnings, reliability };
   };
 
+  const getUserRank = (user: User) => {
+      const stats = getUserStats(user.id);
+      const rating = user.rating || 0;
+
+      if (rating >= 4.8 && stats.eventsParticipated >= 5) return 'ELITE';
+      if (rating >= 4.0 && stats.eventsParticipated >= 3) return 'VETERANO';
+      return 'TALENTO';
+  };
+
+  const getRankBadge = (rank: string) => {
+      switch(rank) {
+          case 'ELITE': 
+            return (
+                <span className="flex items-center gap-1 bg-amber-100 text-amber-700 px-2 py-0.5 rounded text-[10px] font-bold border border-amber-200 shadow-sm">
+                   <Icons.Crown className="w-3 h-3 fill-amber-500" /> ELITE
+                </span>
+            );
+          case 'VETERANO':
+             return (
+                <span className="flex items-center gap-1 bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded text-[10px] font-bold border border-indigo-200">
+                   <Icons.Star className="w-3 h-3" /> VETERANO
+                </span>
+             );
+          default:
+             return (
+                <span className="flex items-center gap-1 bg-slate-100 text-slate-500 px-2 py-0.5 rounded text-[10px] font-bold border border-slate-200">
+                   🌱 TALENTO
+                </span>
+             );
+      }
+  };
+
+  const getTrendIcon = (rating: number) => {
+      // Mock logic: random trend for demo
+      const isUp = rating > 4.0;
+      return isUp 
+        ? <Icons.TrendingUp className="w-3 h-3 text-emerald-500" /> 
+        : <Icons.TrendingDown className="w-3 h-3 text-rose-500" />;
+  };
+
   const getPaymentHistory = (userId: string) => {
-      // Mock chart data
       return [
         { month: 'Jan', amount: 1200 },
         { month: 'Fev', amount: 950 },
@@ -67,11 +105,15 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
   };
 
   const filteredUsers = localUsers.filter(user => {
+    const rank = getUserRank(user);
+    
     if (filter === 'TODOS') return true;
+    if (filter === 'ELITE') return rank === 'ELITE'; // Filtro de Ranking
+    if (filter === 'VETERANO') return rank === 'VETERANO'; // Filtro de Ranking
     if (filter === 'PENDENTE') return user.status === 'PENDENTE';
     if (filter === 'GARÇOM') return user.jobPreference === JobType.WAITER;
     if (filter === 'COZINHA') return user.jobPreference === JobType.KITCHEN;
-    if (filter === 'BARTENDER') return user.jobPreference === JobType.BARTENDER;
+    
     return true;
   });
 
@@ -222,7 +264,7 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
   const labelStyle = "block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1";
   
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 animate-in fade-in duration-500">
       <div className="flex justify-end items-center mb-2">
         <Button onClick={openModalForCreate} className="shadow-xl shadow-indigo-200 flex-shrink-0">
           <Icons.Add className="w-4 h-4 mr-2" />
@@ -231,7 +273,25 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
       </div>
 
       <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-hide border-b border-slate-200">
-          {['TODOS', 'GARÇOM', 'COZINHA', 'BARTENDER', 'PENDENTE'].map(f => (
+          {/* RANKING FILTERS */}
+          <div className="flex bg-slate-100 p-1 rounded-lg mr-4">
+             {['TODOS', 'ELITE', 'VETERANO'].map(f => (
+                <button
+                   key={f}
+                   onClick={() => setFilter(f)}
+                   className={`px-3 py-1.5 text-[10px] font-bold rounded-md transition-all ${
+                       filter === f 
+                       ? 'bg-white text-indigo-600 shadow-sm' 
+                       : 'text-slate-500 hover:text-slate-700'
+                   }`}
+                >
+                    {f === 'ELITE' && <Icons.Crown className="w-3 h-3 inline mr-1" />}
+                    {f}
+                </button>
+             ))}
+          </div>
+
+          {['GARÇOM', 'COZINHA', 'PENDENTE'].map(f => (
             <button 
               key={f}
               onClick={() => setFilter(f)}
@@ -252,6 +312,7 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
             <thead className="bg-slate-50/50 border-b border-slate-100">
               <tr>
                 <th className="px-6 py-4 font-bold text-slate-400 text-xs uppercase tracking-wider">Profissional</th>
+                <th className="px-6 py-4 font-bold text-slate-400 text-xs uppercase tracking-wider text-center">Nível</th>
                 <th className="px-6 py-4 font-bold text-slate-400 text-xs uppercase tracking-wider text-center">Eventos</th>
                 <th className="px-6 py-4 font-bold text-slate-400 text-xs uppercase tracking-wider text-center">Avaliação</th>
                 <th className="px-6 py-4 font-bold text-slate-400 text-xs uppercase tracking-wider">Status</th>
@@ -261,6 +322,8 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
             <tbody className="divide-y divide-slate-50">
               {filteredUsers.length > 0 ? filteredUsers.map((user) => {
                 const stats = getUserStats(user.id);
+                const rank = getUserRank(user);
+
                 return (
                 <tr key={user.id} className="hover:bg-slate-50/80 transition-colors group">
                   
@@ -292,29 +355,38 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
                     </div>
                   </td>
 
+                  {/* Rank Badge */}
+                  <td className="px-6 py-4 text-center">
+                    <div className="flex justify-center">
+                        {getRankBadge(rank)}
+                    </div>
+                  </td>
+
                   {/* Performance Snapshot */}
                   <td className="px-6 py-4 text-center">
                     <div className="flex flex-col items-center">
                         <span className="font-bold text-slate-700">{stats.eventsParticipated}</span>
-                        <span className="text-[10px] text-slate-400">eventos</span>
                     </div>
                   </td>
 
-                  {/* Rating Clickable */}
+                  {/* Rating Clickable with Trend */}
                   <td className="px-6 py-4 relative text-center">
-                    <button 
-                      onClick={() => setRatingModalId(user.id)}
-                      className="inline-flex items-center justify-center group/stars hover:bg-slate-100 px-2 py-1 rounded transition-colors mx-auto"
-                    >
-                      {user.rating && user.rating > 0 ? (
-                        <>
-                          <Icons.Star className="w-4 h-4 mr-1 fill-amber-400 text-amber-400" />
-                          <span className="font-bold text-slate-700">{user.rating.toFixed(1)}</span>
-                        </>
-                      ) : (
-                        <span className="text-xs text-slate-400 font-medium italic">--</span>
-                      )}
-                    </button>
+                    <div className="flex items-center justify-center gap-1">
+                        <button 
+                        onClick={() => setRatingModalId(user.id)}
+                        className="inline-flex items-center justify-center group/stars hover:bg-slate-100 px-2 py-1 rounded transition-colors"
+                        >
+                        {user.rating && user.rating > 0 ? (
+                            <>
+                            <Icons.Star className="w-4 h-4 mr-1 fill-amber-400 text-amber-400" />
+                            <span className="font-bold text-slate-700">{user.rating.toFixed(1)}</span>
+                            </>
+                        ) : (
+                            <span className="text-xs text-slate-400 font-medium italic">--</span>
+                        )}
+                        </button>
+                        {user.rating && user.rating > 0 && getTrendIcon(user.rating)}
+                    </div>
 
                     {/* Mini Modal de Avaliação */}
                     {ratingModalId === user.id && (
@@ -416,7 +488,9 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
                      <div>
                          <h2 className="text-2xl font-bold">{formData.name || 'Novo Profissional'}</h2>
                          <div className="flex items-center gap-2 text-indigo-200 text-sm mt-1">
-                            <Icons.Role className="w-4 h-4" />
+                            {/* Rank Badge no Header do Perfil */}
+                            {editingId && getRankBadge(getUserRank(localUsers.find(u => u.id === editingId)!))}
+                            <span className="w-1 h-1 bg-indigo-400 rounded-full"></span>
                             <span>{formData.jobPreference}</span>
                             <span className="w-1 h-1 bg-indigo-400 rounded-full"></span>
                             <span className={`${formData.email ? '' : 'italic opacity-50'}`}>{formData.email || 'Sem email'}</span>
@@ -586,10 +660,10 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
                                     <div>
                                         <div className="flex justify-between text-sm mb-1">
                                             <span className="text-slate-600">Avaliação Média dos Gestores</span>
-                                            <span className="font-bold text-slate-900">4.8/5.0</span>
+                                            <span className="font-bold text-slate-900">{localUsers.find(u => u.id === editingId)?.rating?.toFixed(1) || 0}/5.0</span>
                                         </div>
                                         <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                                            <div className="h-full bg-amber-400 w-[96%]"></div>
+                                            <div className="h-full bg-amber-400" style={{ width: `${((localUsers.find(u => u.id === editingId)?.rating || 0) / 5) * 100}%` }}></div>
                                         </div>
                                     </div>
                                 </div>
@@ -597,11 +671,18 @@ export const TeamList: React.FC<TeamListProps> = ({ users: initialUsers, events,
                             
                             {/* Visual Badge Area */}
                             <div className="w-1/3 bg-slate-50 p-6 rounded-xl border border-slate-100 text-center">
-                                <div className="w-20 h-20 bg-white rounded-full flex items-center justify-center mx-auto mb-3 shadow-sm text-4xl">
-                                    🏆
+                                <div className="w-20 h-20 bg-white rounded-full flex items-center justify-center mx-auto mb-3 shadow-sm text-4xl overflow-hidden">
+                                   {getUserRank(localUsers.find(u => u.id === editingId)!) === 'ELITE' ? '👑' : 
+                                    getUserRank(localUsers.find(u => u.id === editingId)!) === 'VETERANO' ? '⭐' : '🌱'}
                                 </div>
-                                <h4 className="font-bold text-slate-800">Top Performer</h4>
-                                <p className="text-xs text-slate-500 mt-2">Este colaborador está entre os 10% melhores avaliados do buffet.</p>
+                                <h4 className="font-bold text-slate-800">
+                                   Nível: {getUserRank(localUsers.find(u => u.id === editingId)!)}
+                                </h4>
+                                <p className="text-xs text-slate-500 mt-2">
+                                    {getUserRank(localUsers.find(u => u.id === editingId)!) === 'ELITE' 
+                                     ? 'Este colaborador está entre os melhores do buffet.' 
+                                     : 'Continue avaliando para subir de nível.'}
+                                </p>
                             </div>
                         </div>
 
